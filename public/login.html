@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="id">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Masuk - Lapor Ayam Mitra</title>
+    <link rel="stylesheet" href="/styles.css" />
+    <script type="module" src="/login.js"></script>
+  </head>
+  <body>
+    <main class="login-page">
+      <form id="form-login" class="card login-card" method="post" action="/api/login" aria-labelledby="judul-login">
+        <div class="brand">
+          <span class="brand-logo" aria-hidden="true">🐔</span>
+          <span class="brand-name">Lapor<b>Ayam</b><small>Mitra</small></span>
+        </div>
+        <h1 id="judul-login">Masuk ke Lapor Ayam</h1>
+        <p id="login-info" class="muted">Masuk untuk mengirim laporan harian atau mengelola kandang.</p>
+        <label class="field">Email
+          <input type="email" name="email" autocomplete="username" maxlength="254" required />
+        </label>
+        <label class="field">Kata sandi
+          <input type="password" name="password" autocomplete="current-password" maxlength="256" required />
+        </label>
+        <p id="login-error" class="form-error" role="alert"></p>
+        <button type="submit" class="btn primary block" disabled>Masuk</button>
+        <a id="login-kembali" class="btn ghost block" href="/">Lanjut melihat tanpa masuk</a>
+        <noscript><p>Aktifkan JavaScript untuk masuk.</p></noscript>
+      </form>
+    </main>
+  </body>
+</html>

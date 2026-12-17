@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { mkdtempSync, rmSync } from 'node:fs';
 import net from 'node:net';
@@ -18,9 +19,11 @@ const SERVICES = {
 };
 
 const processes = new Map();
+const akunUji = { email: 'uji@example.test', password: randomUUID() };
 let dataDir;
 let env;
 let urls;
+let cookieUji;
 
 function freePort() {
   return new Promise((resolve, reject) => {
@@ -62,14 +65,19 @@ async function stop(name) {
   await exited;
 }
 
-async function call(path, body, method = body === undefined ? 'GET' : 'POST') {
-  const response = await fetch(urls.gateway + path, body === undefined ? { method } : {
+async function call(path, body, method = body === undefined ? 'GET' : 'POST', { cookie = cookieUji, headers = {} } = {}) {
+  const response = await fetch(urls.gateway + path, {
     method,
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(body),
+    redirect: 'manual',
+    headers: {
+      ...(cookie ? { Cookie: cookie } : {}),
+      ...(body === undefined ? {} : { 'Content-Type': 'application/json' }),
+      ...headers,
+    },
+    body: body === undefined ? undefined : JSON.stringify(body),
   });
   const contentType = response.headers.get('content-type') ?? '';
-  return { status: response.status, data: contentType.includes('json') ? await response.json() : await response.text() };
+  return { status: response.status, headers: response.headers, data: contentType.includes('json') ? await response.json() : await response.text() };
 }
 
 before(async () => {
@@ -84,11 +92,18 @@ before(async () => {
     LAPORAN_PORT: String(ports.laporan),
     NOTIFIKASI_PORT: String(ports.notifikasi),
     GATEWAY_PORT: String(ports.gateway),
+    GATEWAY_HOST: '127.0.0.1',
+    GATEWAY_COOKIE_SECURE: '1',
+    LAPOR_AYAM_EMAIL: akunUji.email,
+    LAPOR_AYAM_PASSWORD: akunUji.password,
     KANDANG_URL: urls.kandang,
     LAPORAN_URL: urls.laporan,
     NOTIFIKASI_URL: urls.notifikasi,
   };
   for (const name of Object.keys(SERVICES)) await start(name);
+  const login = await call('/api/login', akunUji);
+  assert.equal(login.status, 200);
+  cookieUji = login.headers.get('set-cookie').split(';', 1)[0];
 });
 
 after(async () => {
@@ -113,6 +128,60 @@ const laporanDasar = (tanggal, tambahan = {}) => ({
   ...tambahan,
 });
 
+test('modul halaman baru dapat dimuat sebagai JavaScript', async () => {
+  const response = await fetch(`${urls.gateway}/halaman-baru.js`);
+  assert.equal(response.status, 200);
+  assert.match(response.headers.get('content-type'), /^text\/javascript\b/);
+});
+
+test('pengunjung dapat melihat dashboard dan data, tetapi tidak dapat mengubah data', async () => {
+  const tanpaSesi = { cookie: null };
+  for (const path of ['/', '/index.html']) {
+    const hasil = await call(path, undefined, 'GET', tanpaSesi);
+    assert.equal(hasil.status, 200);
+    assert.match(hasil.data, /Lapor Ayam Mitra/);
+  }
+  const halamanLogin = await call('/login', undefined, 'GET', tanpaSesi);
+  assert.equal(halamanLogin.status, 200);
+  assert.match(halamanLogin.data, /Masuk ke Lapor Ayam/);
+  for (const path of ['/api/monitoring', '/api/kandang', '/api/laporan', '/api/notifikasi']) {
+    assert.equal((await call(path, undefined, 'GET', tanpaSesi)).status, 200);
+  }
+  assert.deepEqual((await call('/api/session', undefined, 'GET', tanpaSesi)).data, { masuk: false });
+  assert.equal((await call('/api/laporan', {}, 'POST', tanpaSesi)).status, 401);
+  assert.equal((await call('/api/kandang', {}, 'POST', tanpaSesi)).status, 401);
+  assert.equal((await call('/api/kandang/contoh', undefined, 'DELETE', tanpaSesi)).status, 401);
+  assert.equal((await call('/api/laporan', {}, 'POST', { cookie: 'lam_session=tidak-valid' })).status, 401);
+});
+
+test('login valid memberi akses tulis dan logout hanya mencabut akses tulis', async () => {
+  const salah = await call('/api/login', { ...akunUji, password: 'salah' }, 'POST', { cookie: null });
+  assert.equal(salah.status, 401);
+  assert.equal(salah.headers.has('set-cookie'), false);
+
+  const login = await call('/api/login', akunUji, 'POST', { cookie: null });
+  assert.equal(login.status, 200);
+  const setCookie = login.headers.get('set-cookie');
+  for (const atribut of ['HttpOnly', 'SameSite=Lax', 'Secure']) {
+    assert.ok(setCookie.split('; ').includes(atribut));
+  }
+  const cookie = setCookie.split(';', 1)[0];
+  const sesi = await call('/api/session', undefined, 'GET', { cookie });
+  assert.deepEqual(sesi.data, { masuk: true });
+  assert.equal(sesi.headers.get('cache-control'), 'no-store');
+  assert.equal((await call('/api/laporan', {}, 'POST', { cookie })).status, 400);
+
+  const lintasSitus = await call('/api/logout', {}, 'POST', { cookie, headers: { 'Sec-Fetch-Site': 'same-site' } });
+  assert.equal(lintasSitus.status, 403);
+  assert.deepEqual((await call('/api/session', undefined, 'GET', { cookie })).data, { masuk: true });
+  const keluar = await call('/api/logout', {}, 'POST', { cookie });
+  assert.equal(keluar.status, 200);
+  assert.match(keluar.headers.get('set-cookie'), /\bMax-Age=0\b/);
+  assert.deepEqual((await call('/api/session', undefined, 'GET', { cookie })).data, { masuk: false });
+  assert.equal((await call('/api/laporan', {}, 'POST', { cookie })).status, 401);
+  assert.equal((await call('/api/monitoring', undefined, 'GET', { cookie })).status, 200);
+});
+
 test('mitra (pemelihara) melapor harian dan perusahaan dapat memantau', async () => {
   const halaman = await call('/');
   assert.equal(halaman.status, 200);
@@ -131,24 +200,24 @@ test('mitra (pemelihara) melapor harian dan perusahaan dapat memantau', async ()
   assert.equal(namaKembar.status, 409);
 
   const kemarin = addDays(hariIni, -1);
-  const bobotBukanHariTimbang = await call('/api/laporan', laporanDasar(kemarin, { bobotRataGram: 150 }));
-  assert.equal(bobotBukanHariTimbang.status, 400);
-  assert.match(bobotBukanHariTimbang.data.error, /setiap 5 hari/);
+  const bobotNol = await call('/api/laporan', laporanDasar(kemarin, { bobotRataGram: 0 }));
+  assert.equal(bobotNol.status, 400);
+  assert.match(bobotNol.data.error, /Bobot/);
 
-  const laporanKemarin = await call('/api/laporan', laporanDasar(kemarin, { vitamin: { nama: 'Vita Chick', dosis: '1 g/L' } }));
+  const laporanKemarin = await call('/api/laporan', laporanDasar(kemarin, { bobotRataGram: 150, vitamin: { nama: 'Vita Chick', dosis: '1 g/L' } }));
   assert.equal(laporanKemarin.status, 201);
   assert.equal(laporanKemarin.data.laporan.umurHari, 4);
+  assert.equal(laporanKemarin.data.laporan.bobotRataGram, 150);
   assert.deepEqual(laporanKemarin.data.gagalKirim, []);
-
-  const tanpaBobot = await call('/api/laporan', laporanDasar(hariIni));
-  assert.equal(tanpaBobot.status, 400);
-  assert.match(tanpaBobot.data.error, /wajib/);
 
   const jadwal = addDays(hariIni, 7);
   const laporanHariIni = await call('/api/laporan', laporanDasar(hariIni, {
-    ayamMati: 15, bobotRataGram: 180, penyuntikan: { nama: 'ND-IB' }, jadwalPenyuntikanBerikutnya: jadwal, pakanSak: 4,
+    ayamMati: 15, penyuntikan: { nama: 'ND-IB' }, jadwalPenyuntikanBerikutnya: jadwal, pakanSak: 4,
   }));
   assert.equal(laporanHariIni.status, 201);
+  const riwayatPublik = await call(`/api/laporan?kandangId=${kandangId}`, undefined, 'GET', { cookie: null });
+  assert.equal(riwayatPublik.status, 200);
+  assert.equal(riwayatPublik.data.laporan.length, 2);
 
   assert.equal((await call('/api/laporan', laporanDasar(hariIni, { bobotRataGram: 180 }))).status, 409);
   assert.equal((await call('/api/laporan', laporanDasar(addDays(hariIni, 1)))).status, 400);
@@ -163,7 +232,7 @@ test('mitra (pemelihara) melapor harian dan perusahaan dapat memantau', async ()
   assert.equal(ringkasan.totalPakanSak, 7.5);
   assert.equal(ringkasan.totalSekamKarung, 4);
   assert.equal(ringkasan.sudahLaporHariIni, true);
-  assert.deepEqual(ringkasan.riwayatBobot, [{ tanggal: hariIni, umurHari: 5, gram: 180 }]);
+  assert.deepEqual(ringkasan.riwayatBobot, [{ tanggal: kemarin, umurHari: 4, gram: 150 }]);
   assert.equal(ringkasan.jadwalPenyuntikanBerikutnya, jadwal);
   assert.equal(ringkasan.peringatanBahaya, 1);
 
@@ -227,4 +296,30 @@ test('laporan ditolak ketika layanan kandang mati', async () => {
   const hasil = await call('/api/laporan', laporanDasar(addDays(hariIni, -3)));
   assert.equal(hasil.status, 503);
   assert.equal((await call('/api/monitoring')).status, 503);
+});
+
+test('percobaan login yang berulang dibatasi', async () => {
+  for (let i = 0; i < 10; i++) {
+    assert.equal((await call('/api/login', { ...akunUji, password: 'salah' }, 'POST', { cookie: null })).status, 401);
+  }
+  const hasil = await call('/api/login', akunUji, 'POST', { cookie: null });
+  assert.equal(hasil.status, 429);
+  const detik = Number(hasil.headers.get('retry-after'));
+  assert.ok(detik > 0 && detik <= 60);
+});
+
+test('tanpa kredensial, server tetap melayani pengunjung dalam mode baca saja', async () => {
+  await stop('gateway');
+  env.LAPOR_AYAM_EMAIL = '';
+  env.LAPOR_AYAM_PASSWORD = '';
+  await start('gateway');
+
+  const tanpaSesi = { cookie: null };
+  assert.equal((await call('/', undefined, 'GET', tanpaSesi)).status, 200);
+  assert.equal((await call('/api/laporan', undefined, 'GET', tanpaSesi)).status, 200);
+  for (const [path, body] of [['/api/login', akunUji], ['/api/laporan', {}]]) {
+    const hasil = await call(path, body, 'POST', tanpaSesi);
+    assert.equal(hasil.status, 503);
+    assert.match(hasil.data.error, /Login belum aktif/);
+  }
 });

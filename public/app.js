@@ -1,5 +1,7 @@
 import { addDays, daysBetween, todayLocal } from '/shared/date.js';
-import { BATAS_MORTALITAS_HARIAN_PERSEN, INTERVAL_TIMBANG_HARI, hariTimbang, hariTimbangBerikutnya } from '/shared/rules.js';
+import { BATAS_MORTALITAS_HARIAN_PERSEN } from '/shared/rules.js';
+import { apiJson as api } from '/api-client.js';
+import { renderHalamanRiwayat, renderHalamanProfil, renderHalamanAdmin } from '/halaman-baru.js';
 
 const $ = (id) => document.getElementById(id);
 const angka = new Intl.NumberFormat('id-ID', { maximumFractionDigits: 2 });
@@ -24,24 +26,13 @@ const state = {
   cari: '',
   status: 'semua',
   dipilih: null,
-  tabDetail: 'bobot',
+  tabDetail: 'riwayat',
   animasiGrafik: false,
   animasiKartu: true,
   bukaSetelahRute: null,
   refreshTimer: null,
   kpiLalu: new Map(),
 };
-
-const MATERI = [
-  ['P1', 'SOLID', 'Setiap kelas memiliki satu tanggung jawab (Repository, Service, Builder). LaporanService menerima dependensinya lewat constructor (Dependency Inversion), sehingga mudah diganti dan diuji.'],
-  ['P2', 'Creational Pattern', 'KandangFactory membuat objek kandang yang valid. LaporanBuilder menyusun laporan harian langkah demi langkah sekaligus memvalidasi setiap bagiannya.'],
-  ['P3', 'Structural Pattern', 'HttpNotifikasiAdapter dan KandangClient (Adapter) membungkus komunikasi HTTP. MonitoringFacade menyatukan tiga layanan menjadi satu ringkasan untuk perusahaan.'],
-  ['P4', 'Behavioral Pattern', 'LaporanPublisher (Observer) mengabarkan laporan baru ke pelanggan. Aturan notifikasi (mortalitas, vaksin, timbang) memakai Strategy.'],
-  ['P5', 'Atribut Kualitas', 'Validasi berlapis, transaksi database, timeout antarlayanan, degradasi bertahap saat notifikasi mati, CSP, dan tampilan responsif.'],
-  ['P6', 'Layered & Client-Server', 'Browser (client) berkomunikasi dengan gateway (server). Tiap layanan berlapis: server → service → domain → repository.'],
-  ['P7', 'SOA & Microservices', 'Layanan kandang, laporan, dan notifikasi berjalan terpisah dengan database SQLite masing-masing, diakses melalui API Gateway.'],
-  ['UTS', 'Website Lapor Ayam', 'Semua materi digabung menjadi satu sistem pelaporan harian dari mitra pemelihara ayam kepada perusahaan yang menitipkan ayam.'],
-];
 
 const FASE = [
   { maks: 7, nama: 'Pre-starter', ikon: '🐣', skala: 0.85 },
@@ -120,20 +111,22 @@ function kosong(ikon, judul, teks, aksi) {
 }
 
 // ---------- Akses API (client) ----------
-async function api(path, body, method = body === undefined ? 'GET' : 'POST') {
-  const opsi = body === undefined
-    ? { method }
-    : { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) };
-  let response;
+async function ubahData(path, body, method) {
   try {
-    response = await fetch(path, opsi);
-  } catch {
-    throw new Error('Server tidak dapat dihubungi. Pastikan sistem sudah dijalankan dengan "npm start".');
+    return await api(path, body, method);
+  } catch (error) {
+    if (error.status === 401) location.assign(`/login?aksi=ubah${location.hash}`);
+    throw error;
   }
-  let data = {};
-  try { data = await response.json(); } catch { /* respons bukan JSON */ }
-  if (!response.ok) throw Object.assign(new Error(data.error || `Permintaan gagal (HTTP ${response.status})`), { status: response.status });
-  return data;
+}
+
+async function segarkanSesi() {
+  try {
+    const { masuk } = await api('/api/session');
+    $('btn-logout').hidden = !masuk;
+  } catch (error) {
+    toast(error.message, 'gagal');
+  }
 }
 
 async function muatMonitoring() {
@@ -168,7 +161,7 @@ function ruteDariHash() {
   const hash = location.hash.replace(/^#\/?/, '');
   if (hash === 'pemelihara' || hash === 'mitra') return 'lapor';
   if (hash === 'perusahaan') return 'monitoring';
-  return ['lapor', 'monitoring', 'kandang'].includes(hash) ? hash : 'beranda';
+  return ['lapor', 'monitoring', 'kandang', 'riwayat', 'profil', 'admin'].includes(hash) ? hash : 'beranda';
 }
 
 async function tampilkanRute() {
@@ -190,6 +183,7 @@ async function tampilkanRute() {
     // Render ulang setelah data segar juga dianimasikan agar animasi masuk tidak terpotong.
     state.animasiKartu = true;
     await segarkanMonitoring();
+    if (state.rute !== rute) return;
     mulaiRefresh();
     if (state.bukaSetelahRute) {
       const id = state.bukaSetelahRute;
@@ -211,6 +205,9 @@ async function tampilkanRute() {
 function renderRute() {
   if (state.rute === 'beranda') renderBeranda();
   if (state.rute === 'kandang') renderHalamanKandang();
+  if (state.rute === 'riwayat') renderHalamanRiwayat({ $, el, kosong, formatTanggal });
+  if (state.rute === 'profil') renderHalamanProfil({ $, el, toast });
+  if (state.rute === 'admin') renderHalamanAdmin({ $, el, toast, angka });
   if (state.rute === 'lapor') {
     renderPilihKandang();
     perbaruiKonteksForm().then(() => {
@@ -282,34 +279,17 @@ function renderSimulasi() {
   ayam.textContent = fase.ikon;
   ayam.style.transform = `scale(${fase.skala + umur / 60})`;
 
-  const timbang = hariTimbang(umur);
-  const berikut = hariTimbangBerikutnya(umur);
   const hasil = $('sim-result');
-  hasil.classList.toggle('timbang', timbang);
   hasil.replaceChildren(
-    el('span', {}, timbang ? `Umur ${umur} hari` : 'Penimbangan berikutnya'),
-    el('strong', {}, timbang ? '⚖️ Hari timbang!' : `Umur ${berikut} hari · ${berikut - umur} hari lagi`),
+    el('span', {}, `Umur ${umur} hari`),
+    el('strong', {}, '⚖️ Boleh ditimbang hari ini'),
   );
 
   const max = Number($('sim-range').max);
   $('sim-dots').replaceChildren(...Array.from({ length: max + 1 }, (_, hari) => el('i', {
-    class: [hari < umur ? 'lewat' : '', hariTimbang(hari) ? 'timbang' : '', hari === umur ? 'now' : ''].join(' ').trim() || null,
-    title: `Umur ${hari}${hariTimbang(hari) ? ' · timbang' : ''}`,
+    class: [hari < umur ? 'lewat' : '', hari === umur ? 'now' : ''].join(' ').trim() || null,
+    title: `Umur ${hari}`,
   })));
-}
-
-function renderMateri() {
-  $('materi-grid').replaceChildren(...MATERI.map(([no, judul, isi]) => el('button', {
-    type: 'button',
-    class: 'materi reveal',
-    'aria-expanded': 'false',
-    onclick: (event) => {
-      const kartu = event.currentTarget;
-      const buka = !kartu.classList.contains('open');
-      kartu.classList.toggle('open', buka);
-      kartu.setAttribute('aria-expanded', String(buka));
-    },
-  }, el('span', { class: 'm-plus', 'aria-hidden': 'true' }, '+'), el('span', { class: 'm-no' }, no), el('h4', {}, judul), el('p', {}, isi))));
 }
 
 // ---------- Wizard laporan harian ----------
@@ -403,34 +383,25 @@ async function perbaruiKonteksForm() {
 function aturBobot() {
   const { kandang, umur } = state.konteks;
   const input = $('lap-bobot');
-  const wajib = umur !== null && hariTimbang(umur);
-  input.disabled = !wajib;
-  if (!wajib) input.value = '';
-  $('bobot-box').classList.toggle('aktif', wajib);
-  $('bobot-field').hidden = !wajib;
+  const aktif = umur !== null && Boolean(kandang);
+  input.disabled = !aktif;
+  if (!aktif) input.value = '';
+  $('bobot-box').classList.toggle('aktif', aktif);
+  $('bobot-field').hidden = !aktif;
 
   const ring = $('bobot-ring');
   const teks = $('bobot-ring-text');
-  if (umur === null || !kandang) {
+  if (!aktif) {
     ring.setAttribute('stroke-dasharray', '0 100');
     teks.replaceChildren('⚖️');
     $('bobot-judul').textContent = 'Bobot ayam';
-    $('bobot-info').textContent = 'Pilih kandang dan tanggal yang valid untuk melihat jadwal penimbangan.';
+    $('bobot-info').textContent = 'Pilih kandang dan tanggal yang valid untuk mengisi bobot.';
     return;
   }
-  if (wajib) {
-    ring.setAttribute('stroke-dasharray', '100 100');
-    teks.replaceChildren('⚖️', el('small', {}, 'TIMBANG'));
-    $('bobot-judul').textContent = `Hari ke-${umur}: waktunya menimbang!`;
-    $('bobot-info').textContent = 'Timbang beberapa ekor sampel, lalu isi bobot rata-ratanya dalam gram.';
-    return;
-  }
-  const berikut = hariTimbangBerikutnya(umur);
-  const sisa = berikut - umur;
-  ring.setAttribute('stroke-dasharray', `${((INTERVAL_TIMBANG_HARI - sisa) / INTERVAL_TIMBANG_HARI) * 100} 100`);
-  teks.replaceChildren(String(sisa), el('small', {}, 'hari lagi'));
-  $('bobot-judul').textContent = '🔒 Hari ini tidak perlu menimbang';
-  $('bobot-info').textContent = `Bobot hanya dicatat setiap ${INTERVAL_TIMBANG_HARI} hari. Penimbangan berikutnya: umur ${berikut} hari (${formatTanggal(addDays(kandang.tanggalChickIn, berikut))}).`;
+  ring.setAttribute('stroke-dasharray', '100 100');
+  teks.replaceChildren('⚖️', el('small', {}, `HARI ${umur}`));
+  $('bobot-judul').textContent = `Bobot ayam umur ${umur} hari`;
+  $('bobot-info').textContent = 'Bobot bisa ditimbang setiap hari. Isi bobot rata-rata sampel dalam gram, atau kosongkan bila hari ini tidak menimbang.';
 }
 
 function nilaiForm() {
@@ -466,7 +437,6 @@ function renderPreview() {
   const persen = populasi > 0 ? (mati / populasi) * 100 : 0;
   const tinggi = persen >= BATAS_MORTALITAS_HARIAN_PERSEN;
   const umur = state.konteks.umur;
-  const wajibTimbang = umur !== null && hariTimbang(umur);
 
   const baris = [
     ['Kematian hari ini', `${angka.format(mati)} ekor · ${angka.format(persen)}%`, tinggi],
@@ -476,7 +446,7 @@ function renderPreview() {
     ['Total sekam periode', `${angka.format(kandang.totalSekamKarung + sekam)} karung`],
     ['Penyuntikan', v.suntik || '-'],
     ['Vitamin', v.vitamin || '-'],
-    ['Bobot', umur === null ? '-' : wajibTimbang ? (v.bobot ? `${angka.format(v.bobot)} g` : 'wajib diisi') : `timbang umur ${hariTimbangBerikutnya(umur)}`, wajibTimbang && !v.bobot],
+    ['Bobot', umur === null ? '-' : v.bobot ? `${angka.format(v.bobot)} g` : 'tidak ditimbang'],
   ];
   const lalu = state.previewLalu;
   state.previewLalu = new Map(baris.map(([label, nilai]) => [label, nilai]));
@@ -547,8 +517,8 @@ function masalahLangkah(nomor) {
     if (v.jadwal && v.jadwal <= $('lap-tanggal').value) return ['lap-suntik-jadwal', 'Jadwal penyuntikan berikutnya harus setelah tanggal laporan.'];
   }
   if (nomor === 4) {
-    if (!$('lap-bobot').disabled && (v.bobot === null || v.bobot < 1 || !Number.isInteger(v.bobot))) {
-      return ['lap-bobot', 'Hari ini hari penimbangan: isi bobot rata-rata (gram, bilangan bulat).'];
+    if (v.bobot !== null && (v.bobot < 1 || v.bobot > 10_000 || !Number.isInteger(v.bobot))) {
+      return ['lap-bobot', 'Bobot rata-rata harus bilangan bulat 1–10.000 gram, atau kosongkan bila tidak menimbang.'];
     }
     if (v.sekam === null) return ['lap-sekam', 'Isi jumlah sekam terpakai. Isi 0 bila tidak ada.'];
     if (v.sekam < 0 || !Number.isInteger(v.sekam)) return ['lap-sekam', 'Sekam harus bilangan bulat ≥ 0.'];
@@ -615,7 +585,7 @@ function renderReceipt() {
     ['💉 Penyuntikan', v.suntik || 'Tidak ada'],
     ['🗓️ Suntik berikutnya', v.jadwal ? formatTanggal(v.jadwal) : '-'],
     ['💊 Vitamin', v.vitamin ? `${v.vitamin}${v.dosis ? ` (${v.dosis})` : ''}` : 'Tidak ada'],
-    ['⚖️ Bobot rata-rata', $('lap-bobot').disabled ? 'Bukan hari timbang' : `${angka.format(v.bobot ?? 0)} gram`, $('lap-bobot').disabled ? '' : 'sorot'],
+    ['⚖️ Bobot rata-rata', v.bobot ? `${angka.format(v.bobot)} gram` : 'Tidak ditimbang', v.bobot ? 'sorot' : ''],
     ['🪵 Sekam', `${angka.format(v.sekam ?? 0)} karung`],
     ['📝 Catatan', v.catatan || '-'],
   ];
@@ -733,7 +703,7 @@ async function kirimLaporan(event) {
     penyuntikan: $('lap-suntik-ada').checked ? { nama: v.suntik } : null,
     jadwalPenyuntikanBerikutnya: v.jadwal || null,
     vitamin: $('lap-vit-ada').checked ? { nama: v.vitamin, dosis: v.dosis } : null,
-    bobotRataGram: $('lap-bobot').disabled ? null : v.bobot,
+    bobotRataGram: v.bobot,
     sekamKarung: v.sekam,
     catatan: $('lap-catatan').value,
   };
@@ -741,8 +711,9 @@ async function kirimLaporan(event) {
   const tombol = $('btn-kirim');
   tombol.disabled = true;
   tombol.textContent = '⏳ Mengirim...';
+  simpanDraf();
   try {
-    const hasil = await api('/api/laporan', payload);
+    const hasil = await ubahData('/api/laporan', payload);
     state.laporan.delete(kandang.id);
     state.notifikasi.delete(kandang.id);
     isiDefaultLaporan();
@@ -767,6 +738,12 @@ async function kirimLaporan(event) {
 
 function tampilkanSukses(kandang, laporan) {
   $('sukses-teks').textContent = `Laporan ${kandang.nama} tanggal ${formatTanggal(laporan.tanggal)} (umur ${laporan.umurHari} hari) sudah diterima ${kandang.perusahaan}.`;
+  $('sukses-monitoring').onclick = () => {
+    resetFilterMonitoring();
+    state.bukaSetelahRute = kandang.id;
+    tutupSukses();
+    location.hash = '#/monitoring';
+  };
   const warna = ['#7fbbe6', '#f0a6b4', '#de7687', '#4a8bbf', '#c79a7e', '#ffffff'];
   const confetti = $('confetti');
   confetti.replaceChildren(...(GERAK ? Array.from({ length: 70 }, (_, i) => {
@@ -788,6 +765,13 @@ function tutupSukses() {
 }
 
 // ---------- Monitoring perusahaan ----------
+function resetFilterMonitoring() {
+  state.perusahaan = '';
+  state.cari = '';
+  state.status = 'semua';
+  $('cari-kandang').value = '';
+}
+
 function kandangTersaring() {
   return daftarKandang().filter((k) => (!state.perusahaan || k.perusahaan === state.perusahaan)
     && (!state.cari || `${k.nama} ${k.pemelihara} ${k.lokasi} ${k.perusahaan}`.toLowerCase().includes(state.cari))
@@ -849,7 +833,12 @@ function renderMonitoring() {
   const grid = $('daftar-kandang');
   if (!list.length) {
     grid.replaceChildren(daftarKandang().length
-      ? kosong('🔍', 'Tidak ada kandang yang cocok', 'Ubah filter perusahaan, status, atau kata kunci pencarian.')
+      ? kosong('🔍', 'Tidak ada kandang yang cocok', `${daftarKandang().length} kandang tersedia, tetapi tidak cocok dengan filter saat ini.`,
+        el('button', { type: 'button', class: 'btn outline sm', onclick: () => {
+          resetFilterMonitoring();
+          renderMonitoring();
+          $('cari-kandang').focus();
+        } }, 'Reset filter'))
       : kosong('🐣', 'Belum ada kandang', 'Daftarkan kandang mitra terlebih dahulu.', el('a', { class: 'btn primary', href: '#/kandang' }, '➕ Tambah kandang')));
   } else {
     grid.replaceChildren(...list.map((k, i) => kartuKandang(k, { indeks: i })));
@@ -890,7 +879,6 @@ function kartuKandang(k, { indeks = 0, pratinjau = false } = {}) {
   el('div', { class: 'k-status' },
     k.sudahLaporHariIni ? el('span', { class: 'badge ok' }, '✔ Sudah lapor') : el('span', { class: 'badge warn' }, '⏳ Belum lapor'),
     k.peringatanBahaya ? el('span', { class: 'badge bad' }, `🚨 ${k.peringatanBahaya} bahaya`) : null,
-    hariTimbang(k.umurHari) ? el('span', { class: 'badge warn' }, '⚖️ Hari timbang') : null,
     suntikTerlewat ? el('span', { class: 'badge bad' }, '💉 Suntik terlewat') : null),
   el('dl', { class: 'k-metrics' },
     metrik('Umur', `${k.umurHari} hari`),
@@ -901,7 +889,7 @@ function kartuKandang(k, { indeks = 0, pratinjau = false } = {}) {
     metrik('Bobot', bobot ? `${angka.format(bobot.gram)} g` : '-')),
   el('div', { class: 'k-foot' },
     el('span', {}, `💉 Suntik berikutnya: ${formatJadwal(k.jadwalPenyuntikanBerikutnya)}`),
-    pratinjau ? null : el('span', { class: 'lihat' }, 'Detail →')));
+    pratinjau ? null : el('span', { class: 'lihat' }, 'Lihat laporan →')));
   if (state.animasiKartu) kartu.style.animationDelay = `${Math.min(indeks, 8) * 60}ms`;
   return kartu;
 }
@@ -912,8 +900,8 @@ function metrik(label, nilai, buruk) {
 
 function bukaDrawer(id) {
   state.dipilih = id;
-  state.tabDetail = 'bobot';
-  state.animasiGrafik = true;
+  state.tabDetail = 'riwayat';
+  state.animasiGrafik = false;
   $('drawer').hidden = false;
   document.body.style.overflow = 'hidden';
   $('drawer-isi').replaceChildren(el('div', { class: 'drawer-body' }, kosong('⏳', 'Memuat detail...', '')));
@@ -939,13 +927,13 @@ async function renderDetail(paksa = false) {
   const notifikasi = notifHasil.status === 'fulfilled' ? notifHasil.value : null;
 
   const tabs = [
+    ['riwayat', `🗓️ Riwayat laporan${laporan ? ` (${laporan.length})` : ''}`],
     ['bobot', '📈 Grafik bobot'],
     ['notifikasi', `🔔 Notifikasi${notifikasi ? ` (${notifikasi.length})` : ''}`],
-    ['riwayat', `🗓️ Riwayat${laporan ? ` (${laporan.length})` : ''}`],
   ];
   let panel;
   if (state.tabDetail === 'bobot') {
-    panel = el('div', { class: 'chart-card' }, el('h3', {}, `⚖️ Bobot rata-rata per ${INTERVAL_TIMBANG_HARI} hari`), grafikBobot(kandang.riwayatBobot));
+    panel = el('div', { class: 'chart-card' }, el('h3', {}, '⚖️ Bobot rata-rata harian'), grafikBobot(kandang.riwayatBobot));
   } else if (state.tabDetail === 'notifikasi') {
     panel = daftarNotifikasi(notifikasi, notifHasil.reason);
   } else {
@@ -1026,12 +1014,13 @@ function tabelLaporan(laporan, error) {
 
 function grafikBobot(titik) {
   if (!titik.length) {
-    return kosong('⚖️', 'Belum ada data bobot', `Bobot dicatat pada umur ${INTERVAL_TIMBANG_HARI}, ${INTERVAL_TIMBANG_HARI * 2}, ${INTERVAL_TIMBANG_HARI * 3} hari, dan seterusnya.`);
+    return kosong('⚖️', 'Belum ada data bobot', 'Bobot dapat dicatat setiap hari melalui menu Lapor Harian.');
   }
   const W = 560;
   const H = 260;
   const P = { kiri: 52, kanan: 20, atas: 28, bawah: 38 };
-  const maxX = Math.max(...titik.map((t) => t.umurHari)) + INTERVAL_TIMBANG_HARI;
+  const maxX = Math.max(...titik.map((t) => t.umurHari)) + 1;
+  const langkahX = Math.max(1, Math.ceil(maxX / 8));
   const maxY = Math.ceil((Math.max(...titik.map((t) => t.gram)) * 1.2) / 100) * 100;
   const x = (umur) => P.kiri + (umur / maxX) * (W - P.kiri - P.kanan);
   const y = (gram) => H - P.bawah - (gram / maxY) * (H - P.atas - P.bawah);
@@ -1047,7 +1036,7 @@ function grafikBobot(titik) {
     grid.push(svg('line', { class: 'grid', x1: P.kiri, x2: W - P.kanan, y1: y(nilai), y2: y(nilai) }));
     grid.push(teks({ x: P.kiri - 8, y: y(nilai) + 4, 'text-anchor': 'end' }, angka.format(nilai)));
   }
-  for (let umur = 0; umur <= maxX; umur += INTERVAL_TIMBANG_HARI) {
+  for (let umur = 0; umur <= maxX; umur += langkahX) {
     grid.push(teks({ x: x(umur), y: H - P.bawah + 18, 'text-anchor': 'middle' }, umur));
   }
 
@@ -1171,7 +1160,7 @@ async function simpanKandang(event) {
   const tombol = $('btn-kandang');
   tombol.disabled = true;
   try {
-    const { kandang } = await api('/api/kandang', payload);
+    const { kandang } = await ubahData('/api/kandang', payload);
     toast(`🐔 ${kandang.nama} berhasil ditambahkan.`);
     $('form-kandang').reset();
     $('kan-chickin').value = todayLocal();
@@ -1240,7 +1229,7 @@ async function konfirmasiHapus(event) {
   tombol.disabled = true;
   tombol.textContent = '⏳ Menghapus...';
   try {
-    const hasil = await api(`/api/kandang/${encodeURIComponent(kandang.id)}`, undefined, 'DELETE');
+    const hasil = await ubahData(`/api/kandang/${encodeURIComponent(kandang.id)}`, undefined, 'DELETE');
     tutupHapus();
     await lepasKandang(kandang.id);
     toast(`🗑️ ${kandang.nama} dihapus${hasil.laporanDihapus ? ` beserta ${angka.format(hasil.laporanDihapus)} laporan` : ''}.`);
@@ -1293,6 +1282,20 @@ function ubahAngka(input, nilaiBaru) {
 
 function pasangEvent() {
   window.addEventListener('hashchange', tampilkanRute);
+  window.addEventListener('pageshow', segarkanSesi);
+  $('btn-logout').addEventListener('click', async (event) => {
+    const tombol = event.currentTarget;
+    tombol.disabled = true;
+    try {
+      await api('/api/logout', {});
+      tombol.hidden = true;
+      toast('Sudah keluar. Anda masih bisa melihat laporan.');
+    } catch (error) {
+      toast(error.message, 'gagal');
+    } finally {
+      tombol.disabled = false;
+    }
+  });
   $('nav-toggle').addEventListener('click', () => {
     const buka = $('nav-links').classList.toggle('open');
     $('nav-toggle').setAttribute('aria-expanded', String(buka));
@@ -1410,7 +1413,6 @@ function mulai() {
   $('lap-tanggal').value = hariIni;
   $('kan-chickin').value = hariIni;
   $('kan-chickin').max = hariIni;
-  renderMateri();
   renderSimulasi();
   isiDefaultLaporan();
   tampilkanLangkah(1);

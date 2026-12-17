@@ -254,15 +254,6 @@ function petok(ctx, mulai, hz, durasi = 0.09, volume = 0.3) {
   nada(ctx, { mulai, durasi, tipe: 'sawtooth', volume, frek: [[hz * 1.4, 0], [hz, 0.3], [hz * 0.65, 1]], saring: { hz: 1300, q: 4 } });
 }
 
-// "Pe-tok, pe-tok, PETOOOOK!" — dipakai saat slider jatuh di hari timbang.
-function bunyiPetokHeboh(ctx, t) {
-  petok(ctx, t, 560);
-  petok(ctx, t + 0.12, 620);
-  petok(ctx, t + 0.3, 560);
-  petok(ctx, t + 0.42, 640);
-  nada(ctx, { mulai: t + 0.58, durasi: 0.5, tipe: 'sawtooth', volume: 0.3, frek: [[480, 0], [950, 0.25], [700, 1]], saring: { hz: 1500, q: 2.5 }, getar: { hz: 11, dalam: 35 } });
-}
-
 // "Kukuruyuuuk!" ayam jago — hadiah saat slider mencapai umur panen (maksimum).
 function bunyiKukuruyuk(ctx, t) {
   const suku = [[420, 0.12], [620, 0.12], [560, 0.16], [820, 0.75]];
@@ -278,16 +269,15 @@ let terakhirGeser = 0;
 let terakhirHeboh = 0;
 
 // Suara slider mengikuti umur: anak ayam mencicit makin rendah, lalu berubah jadi petok saat dewasa.
-function bunyiGeser(umur, maks, timbang) {
+function bunyiGeser(umur, maks) {
   const ctx = audio();
   if (!ctx) return;
   const sekarang = performance.now();
   const t = ctx.currentTime + 0.01;
-  if ((umur === maks || timbang) && sekarang - terakhirHeboh > 900) {
+  if (umur === maks && sekarang - terakhirHeboh > 900) {
     terakhirHeboh = sekarang;
     terakhirGeser = sekarang;
-    if (umur === maks) bunyiKukuruyuk(ctx, t);
-    else bunyiPetokHeboh(ctx, t);
+    bunyiKukuruyuk(ctx, t);
     return;
   }
   if (sekarang - terakhirGeser < 70 || sekarang - terakhirHeboh < 600) return;
@@ -302,7 +292,7 @@ function bunyiGeser(umur, maks, timbang) {
 
 const SAPAAN = [
   'Ciap! Sudah lapor hari ini? 📝',
-  'Jangan lupa timbang tiap 5 hari ⚖️',
+  'Timbang aku kapan saja ⚖️',
   'Pakan habis berapa sak? 🌾',
   'Sekam kering, ayam senang 🪵',
   'Vaksin tepat waktu ya 💉',
@@ -345,9 +335,11 @@ function pasangSimulasi() {
   const ayam = $('sim-chick');
   if (!range || !ayam) return;
   range.addEventListener('input', () => {
-    bunyiGeser(Number(range.value), Number(range.max), $('sim-result').classList.contains('timbang'));
+    const umur = Number(range.value);
+    const maks = Number(range.max);
+    bunyiGeser(umur, maks);
     ulangKelas(ayam, 'goyang');
-    if (!GERAK || !$('sim-result').classList.contains('timbang')) return;
+    if (!GERAK || umur !== maks) return;
     const kartu = ayam.closest('.sim-card');
     for (let i = 0; i < 6; i += 1) {
       const kilau = buat('span', 'kilau', '✨');
@@ -364,7 +356,7 @@ function pasangSimulasi() {
 }
 
 // ---------- Kartu 3D: miring mengikuti kursor + sorotan cahaya ----------
-const KARTU_MIRING = '.feature, .k-card, .kpi, .materi, .mini, .sim-card, .opsi-kandang';
+const KARTU_MIRING = '.feature, .k-card, .kpi, .mini, .sim-card, .opsi-kandang';
 
 function pasangKartuMiring() {
   if (!GERAK || !MOUSE) return;

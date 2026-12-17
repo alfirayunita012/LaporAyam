@@ -1,7 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { daysBetween, todayLocal } from '../../shared/date.js';
 import { ConflictError, ValidationError } from '../../shared/errors.js';
-import { INTERVAL_TIMBANG_HARI, hariTimbang } from '../../shared/rules.js';
 import { dateValue, decimal, integer, optionalObject, requireObject, text } from '../../shared/validation.js';
 
 // Creational pattern (Builder): laporan harian disusun langkah demi langkah,
@@ -73,17 +72,10 @@ export class LaporanBuilder {
   }
 
   denganBobot(gram) {
-    this.#pastikanTanggal();
-    const umur = this.#data.umurHari;
-    const kosong = gram === undefined || gram === null || gram === '';
-    if (!hariTimbang(umur)) {
-      if (!kosong) {
-        throw new ValidationError(`Bobot hanya dicatat setiap ${INTERVAL_TIMBANG_HARI} hari (umur 5, 10, 15, ...). Umur saat ini ${umur} hari.`);
-      }
+    if (gram === undefined || gram === null || gram === '') {
       this.#data.bobotRataGram = null;
       return this;
     }
-    if (kosong) throw new ValidationError(`Umur ${umur} hari adalah hari penimbangan: bobot rata-rata wajib diisi`);
     this.#data.bobotRataGram = integer(gram, 'Bobot rata-rata (gram)', { min: 1, max: 10_000 });
     return this;
   }
