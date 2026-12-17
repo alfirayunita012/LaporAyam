@@ -249,3 +249,4 @@ npm test
 ```
 
 Pengujian menjalankan keempat proses menggunakan port acak dan folder data sementara. Pengujian mencakup alur pelaporan dan monitoring, bobot harian opsional, penolakan laporan ganda dan data tidak valid, peringatan kematian tinggi, persistensi data setelah layanan di-_restart_, serta perilaku sistem ketika layanan notifikasi atau kandang mati.
+# LaporAyam
